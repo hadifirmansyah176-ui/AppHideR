@@ -237,9 +237,16 @@ public class MainActivity extends Activity {
         r.addView(U.tv(this, title, 18, U.TXT), tp);
         Switch s = new Switch(this);
         s.setChecked(on);
-        s.setOnCheckedChangeListener(l);
+        s.setOnCheckedChangeListener((bv, v) -> { if (bv.getTag() == null) l.onCheckedChanged(bv, v); });
+        r.setOnClickListener(v -> { if (s.isEnabled()) s.toggle(); });
         r.addView(s);
         return r;
+    }
+
+    static void silent(CompoundButton b, boolean v) {
+        b.setTag(1);
+        b.setChecked(v);
+        b.setTag(null);
     }
 
     View expand(String title, View body) {
@@ -315,24 +322,24 @@ public class MainActivity extends Activity {
         LinearLayout lh = new LinearLayout(this);
         lh.setOrientation(LinearLayout.VERTICAL);
         lh.addView(swRow("Lock", R.drawable.ic_lock, prefs.in("locked", a.pkg), (bv, on) -> {
-            if (!bv.isPressed()) return;
             if (!on) { prefs.put("locked", a.pkg, false); return; }
             Runnable ok = () -> {
                 prefs.put("locked", a.pkg, true);
+                U.toast(this, "Locked");
                 if (!AppLockService.enabled(this)) askAccessibility();
             };
             if (prefs.hasSecret()) ok.run();
-            else AuthView.setNew(this, prefs, "pin", ok, () -> bv.setChecked(false));
+            else AuthView.setNew(this, prefs, "pin", ok, () -> silent(bv, false));
         }, U.rr(this, U.CARD, 24, 24, 4, 4)), U.lp(this, -1, -2, 0, 0, 0, 2));
         lh.addView(swRow("Hide", R.drawable.ic_eye_off, prefs.in("hidden", a.pkg), (bv, on) -> {
-            if (!bv.isPressed()) return;
             bv.setEnabled(false);
+            U.toast(this, "Waiting for root (allow it in Magisk)...");
             new Thread(() -> {
                 boolean ok = on ? Shell.hide(a.pkg, prefs.in("fstop", a.pkg)) : Shell.unhide(a.pkg);
                 runOnUiThread(() -> {
                     bv.setEnabled(true);
-                    if (ok) prefs.put("hidden", a.pkg, on);
-                    else { bv.setChecked(!on); U.toast(this, "Failed. Root access (Magisk) is required."); }
+                    if (ok) { prefs.put("hidden", a.pkg, on); U.toast(this, on ? "Hidden" : "Unhidden"); }
+                    else { silent(bv, !on); U.toast(this, "Failed. Root access (Magisk) is required."); }
                     adapter.notifyDataSetChanged();
                 });
             }).start();
