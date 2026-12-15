@@ -1,48 +1,62 @@
 package com.abangr.apphider;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.text.format.DateUtils;
+import android.text.format.Formatter;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.BaseAdapter;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     static class AppItem { String pkg, orig, label; Drawable icon; boolean system; }
 
     Prefs prefs;
-    boolean showSys;
+    boolean showSys, searchMode, privOpen, privUnlocked, loaded, keepUnlock;
     int tab;
-    final List<AppItem> all = new ArrayList<>(), shown = new ArrayList<>();
-    FrameLayout content;
-    LinearLayout nav;
-    TextView countTv, sysBtn;
-    BaseAdapter adapter;
-    View appsView;
+    String query = "";
+    final List<AppItem> all = new ArrayList<>();
+    FrameLayout content, btnSearch, btnBell;
+    LinearLayout nav, appsBox, searchBar;
+    ScrollView appsScroll;
+    TextView titleTv;
+    EditText searchEt;
+    File pendingExport;
 
     @Override protected void onCreate(Bundle s) {
         super.onCreate(s);
@@ -52,10 +66,53 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(U.BG);
-        TextView t = U.tv(this, "App Hide R", 34, Color.WHITE);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(U.dp(this, 20), U.dp(this, 36), U.dp(this, 20), U.dp(this, 24));
-        root.addView(t);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        top.setPadding(U.dp(this, 12), U.dp(this, 28), U.dp(this, 12), 0);
+        btnSearch = topBtn(R.drawable.ic_search);
+        btnBell = topBtn(R.drawable.ic_bell);
+        FrameLayout btnSet = topBtn(R.drawable.ic_settings);
+        btnSearch.setOnClickListener(v -> {
+            searchMode = !searchMode;
+            if (!searchMode) { query = ""; searchEt.setText(""); }
+            show(0);
+            if (searchMode) {
+                searchEt.requestFocus();
+                ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(searchEt, 0);
+            }
+        });
+        btnBell.setOnClickListener(v -> show(1));
+        btnSet.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
+        top.addView(btnSearch); top.addView(btnBell); top.addView(btnSet);
+        root.addView(top);
+
+        FrameLayout head = new FrameLayout(this);
+        head.setPadding(U.dp(this, 16), U.dp(this, 12), U.dp(this, 16), U.dp(this, 20));
+        titleTv = U.tv(this, "App Hide R", 34, Color.WHITE);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setPadding(U.dp(this, 4), 0, 0, 0);
+        head.addView(titleTv);
+        searchBar = new LinearLayout(this);
+        searchBar.setGravity(Gravity.CENTER_VERTICAL);
+        searchBar.setBackground(U.rr(this, U.CARD, 28));
+        searchBar.setPadding(U.dp(this, 18), 0, U.dp(this, 12), 0);
+        searchBar.addView(U.icon(this, R.drawable.ic_search, U.SUB, 22));
+        searchEt = new EditText(this);
+        searchEt.setSingleLine();
+        searchEt.setHint("Search apps...");
+        searchEt.setHintTextColor(0xFF8A8F98);
+        searchEt.setTextColor(Color.WHITE);
+        searchEt.setBackground(null);
+        searchEt.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence a, int b, int c, int d) { }
+            public void onTextChanged(CharSequence a, int b, int c, int d) { query = a.toString().trim().toLowerCase(); renderApps(); }
+            public void afterTextChanged(Editable e) { }
+        });
+        searchBar.addView(searchEt, U.lp(this, -1, U.dp(this, 52), 12, 0, 0, 0));
+        head.addView(searchBar);
+        root.addView(head);
+
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         nav = new LinearLayout(this);
@@ -63,25 +120,44 @@ public class MainActivity extends Activity {
         nav.setPadding(0, U.dp(this, 10), 0, U.dp(this, 10));
         root.addView(nav, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
-        appsView = buildApps();
+
+        appsScroll = new ScrollView(this);
+        appsBox = new LinearLayout(this);
+        appsBox.setOrientation(LinearLayout.VERTICAL);
+        appsBox.setPadding(0, 0, 0, U.dp(this, 16));
+        appsScroll.addView(appsBox);
         show(0);
         load();
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        if (adapter != null) adapter.notifyDataSetChanged();
-        if (tab == 1) show(1);
+    @Override protected void onResume() { super.onResume(); if (loaded) show(tab); }
+
+    @Override protected void onStop() {
+        super.onStop();
+        // "Private section behavior": 0 = lock again when leaving the app
+        if (prefs.geti("psec", 0) == 0 && !keepUnlock && !isChangingConfigurations()) { privUnlocked = false; privOpen = false; }
+    }
+
+    FrameLayout topBtn(int ic) {
+        FrameLayout f = new FrameLayout(this);
+        f.addView(U.icon(this, ic, U.TXT, 22), new FrameLayout.LayoutParams(U.dp(this, 22), U.dp(this, 22), Gravity.CENTER));
+        f.setLayoutParams(U.lp(this, U.dp(this, 44), U.dp(this, 40), 4, 0, 0, 0));
+        return f;
     }
 
     // ---------- navigation ----------
     void show(int i) {
         tab = i;
         content.removeAllViews();
-        content.addView(i == 0 ? appsView : buildNotif());
+        content.addView(i == 0 ? appsScroll : i == 1 ? buildNotif() : buildVault());
+        if (i == 0) renderApps();
+        titleTv.setVisibility(searchMode && i == 0 ? View.GONE : View.VISIBLE);
+        searchBar.setVisibility(searchMode && i == 0 ? View.VISIBLE : View.GONE);
+        btnSearch.setBackground(searchMode ? U.rr(this, U.PILL, 20) : null);
+        btnBell.setBackground(i == 1 ? U.rr(this, U.PILL, 20) : null);
         nav.removeAllViews();
-        int[] ic = {R.drawable.ic_apps, R.drawable.ic_bell, R.drawable.ic_settings};
-        String[] lb = {"Apps", "Notifications", "Setting"};
+        int[] ic = {R.drawable.ic_apps, R.drawable.ic_bell, R.drawable.ic_folder};
+        String[] lb = {"Apps", "Notifications", "Vault"};
         for (int k = 0; k < 3; k++) {
             final int idx = k;
             LinearLayout c = new LinearLayout(this);
@@ -94,11 +170,15 @@ public class MainActivity extends Activity {
             pill.addView(U.icon(this, ic[k], tab == k ? Color.WHITE : U.SUB, 24));
             c.addView(pill);
             c.addView(U.tv(this, lb[k], 14, tab == k ? Color.WHITE : U.SUB), U.lp(this, -2, -2, 0, 4, 0, 0));
-            c.setOnClickListener(v -> {
-                if (idx == 2) startActivity(new Intent(this, SettingsActivity.class)); else show(idx);
-            });
+            c.setOnClickListener(v -> show(idx));
             nav.addView(c, new LinearLayout.LayoutParams(0, -2, 1));
         }
+    }
+
+    void unlockPrivate(Runnable ok) {
+        Runnable done = () -> { privUnlocked = true; ok.run(); };
+        if (prefs.hasSecret()) AuthView.verify(this, prefs, done, null);
+        else AuthView.setNew(this, prefs, "pin", done, null);
     }
 
     // ---------- app list ----------
@@ -123,105 +203,277 @@ public class MainActivity extends Activity {
                 r.add(a);
             }
             Collections.sort(r, (x, y) -> x.label.compareToIgnoreCase(y.label));
-            runOnUiThread(() -> { all.clear(); all.addAll(r); filter(); });
+            runOnUiThread(() -> { all.clear(); all.addAll(r); loaded = true; if (tab == 0) renderApps(); });
         }).start();
     }
 
-    void filter() {
-        shown.clear();
-        for (AppItem a : all) if (showSys || !a.system) shown.add(a);
-        countTv.setText("(" + shown.size() + ")");
-        sysBtn.setText(showSys ? "Hide System Apps" : "Show System Apps");
-        adapter.notifyDataSetChanged();
-        if (tab == 1) show(1);
-    }
+    void filter() { renderApps(); }
 
-    View buildApps() {
-        LinearLayout v = new LinearLayout(this);
-        v.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout h = new LinearLayout(this);
-        h.setGravity(Gravity.CENTER_VERTICAL);
-        h.setPadding(U.dp(this, 16), 0, U.dp(this, 16), U.dp(this, 16));
-        h.addView(U.icon(this, R.drawable.ic_apps, U.SUB, 22));
-        h.addView(U.tv(this, "All Apps", 20, U.SUB), U.lp(this, -2, -2, 12, 0, 0, 0));
-        countTv = U.tv(this, "(0)", 16, U.SUB);
-        h.addView(countTv, U.lp(this, -2, -2, 10, 0, 0, 0));
-        View sp = new View(this);
-        h.addView(sp, new LinearLayout.LayoutParams(0, 1, 1));
-        sysBtn = U.tv(this, "Show System Apps", 15, U.TXT);
-        sysBtn.setBackground(U.outline(this, U.SUB, 20));
-        sysBtn.setPadding(U.dp(this, 22), U.dp(this, 10), U.dp(this, 22), U.dp(this, 10));
-        sysBtn.setOnClickListener(x -> { showSys = !showSys; filter(); });
-        h.addView(sysBtn);
-        v.addView(h);
-        GridView g = new GridView(this);
-        g.setNumColumns(4);
-        g.setVerticalSpacing(U.dp(this, 18));
-        g.setPadding(U.dp(this, 8), U.dp(this, 8), U.dp(this, 8), U.dp(this, 8));
-        g.setClipToPadding(false);
-        adapter = new BaseAdapter() {
-            public int getCount() { return shown.size(); }
-            public Object getItem(int i) { return shown.get(i); }
-            public long getItemId(int i) { return i; }
-            public View getView(int i, View cv, ViewGroup p) {
-                AppItem a = shown.get(i);
-                LinearLayout c = new LinearLayout(MainActivity.this);
-                c.setOrientation(LinearLayout.VERTICAL);
-                c.setGravity(Gravity.CENTER_HORIZONTAL);
-                c.setPadding(U.dp(MainActivity.this, 4), 0, U.dp(MainActivity.this, 4), 0);
-                ImageView iv = new ImageView(MainActivity.this);
-                iv.setImageDrawable(a.icon);
-                c.addView(iv, new LinearLayout.LayoutParams(U.dp(MainActivity.this, 48), U.dp(MainActivity.this, 48)));
-                TextView t = U.tv(MainActivity.this, a.label, 13, Color.WHITE);
-                t.setSingleLine();
-                t.setEllipsize(TextUtils.TruncateAt.END);
-                t.setGravity(Gravity.CENTER);
-                c.addView(t, U.lp(MainActivity.this, -1, -2, 0, 8, 0, 0));
-                if (prefs.in("hidden", a.pkg)) c.setAlpha(0.45f);
-                return c;
-            }
-        };
-        g.setAdapter(adapter);
-        g.setOnItemClickListener((pp, vv, pos, id) -> showSheet(shown.get(pos)));
-        v.addView(g, new LinearLayout.LayoutParams(-1, 0, 1));
+    View spinner() {
+        View v = new View(this);
+        GradientDrawable g = U.rr(this, U.ACC, 12);
+        v.setBackground(g);
+        ValueAnimator a = ValueAnimator.ofFloat(0, 1);
+        a.setDuration(1100);
+        a.setRepeatCount(ValueAnimator.INFINITE);
+        a.setRepeatMode(ValueAnimator.REVERSE);
+        a.addUpdateListener(x -> {
+            float f = (float) x.getAnimatedValue();
+            g.setCornerRadius(U.dp(this, 8 + 20 * f));
+            v.setRotation(360 * f);
+        });
+        a.start();
+        v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View w) { }
+            public void onViewDetachedFromWindow(View w) { a.cancel(); }
+        });
         return v;
     }
 
+    void renderApps() {
+        appsBox.removeAllViews();
+        if (!loaded) {
+            LinearLayout.LayoutParams lp = U.lp(this, U.dp(this, 56), U.dp(this, 56), 0, 140, 0, 0);
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            appsBox.addView(spinner(), lp);
+            return;
+        }
+        List<AppItem> priv = new ArrayList<>(), main = new ArrayList<>();
+        for (AppItem a : all) {
+            if (prefs.in("locked", a.pkg) || prefs.in("hidden", a.pkg)) priv.add(a);
+            else if (showSys || !a.system) main.add(a);
+        }
+        if (!priv.isEmpty()) {
+            LinearLayout h = new LinearLayout(this);
+            h.setGravity(Gravity.CENTER_VERTICAL);
+            h.setPadding(U.dp(this, 16), U.dp(this, 4), U.dp(this, 16), U.dp(this, 16));
+            FrameLayout lk = new FrameLayout(this);
+            lk.setBackground(U.rr(this, U.CARD, 18));
+            lk.addView(U.icon(this, R.drawable.ic_lock, U.SUB, 18), new FrameLayout.LayoutParams(U.dp(this, 18), U.dp(this, 18), Gravity.CENTER));
+            h.addView(lk, new LinearLayout.LayoutParams(U.dp(this, 36), U.dp(this, 36)));
+            h.addView(U.tv(this, "Private Apps", 16, U.SUB), new LinearLayout.LayoutParams(0, -2, 1));
+            ((LinearLayout.LayoutParams) h.getChildAt(1).getLayoutParams()).setMargins(U.dp(this, 12), 0, 0, 0);
+            LinearLayout pill = new LinearLayout(this);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            pill.setBackground(U.rr(this, U.CARD, 16));
+            pill.setPadding(U.dp(this, 12), U.dp(this, 4), U.dp(this, 8), U.dp(this, 4));
+            pill.addView(U.tv(this, String.valueOf(priv.size()), 13, U.SUB));
+            ImageView ch = U.icon(this, R.drawable.ic_chevron, U.SUB, 16);
+            ch.setRotation(privOpen && privUnlocked ? 180 : 0);
+            pill.addView(ch);
+            h.addView(pill);
+            h.setOnClickListener(v -> {
+                if (privOpen && privUnlocked) { privOpen = false; renderApps(); }
+                else if (privUnlocked) { privOpen = true; renderApps(); }
+                else unlockPrivate(() -> { privOpen = true; renderApps(); });
+            });
+            appsBox.addView(h);
+            if (privOpen && privUnlocked) addGrid(match(priv));
+        }
+        List<AppItem> m = match(main);
+        LinearLayout h = new LinearLayout(this);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.setPadding(U.dp(this, 16), U.dp(this, 4), U.dp(this, 16), U.dp(this, 16));
+        h.addView(U.icon(this, R.drawable.ic_apps, U.SUB, 22));
+        h.addView(U.tv(this, "All Apps", 18, U.SUB), U.lp(this, -2, -2, 12, 0, 0, 0));
+        h.addView(U.tv(this, "(" + m.size() + ")", 14, U.SUB), U.lp(this, -2, -2, 8, 0, 0, 0));
+        h.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        TextView sb = U.tv(this, showSys ? "Hide System Apps" : "Show System Apps", 14, U.TXT);
+        sb.setBackground(U.outline(this, U.SUB, 20));
+        sb.setPadding(U.dp(this, 20), U.dp(this, 9), U.dp(this, 20), U.dp(this, 9));
+        sb.setOnClickListener(x -> { showSys = !showSys; renderApps(); });
+        h.addView(sb);
+        appsBox.addView(h);
+        addGrid(m);
+    }
+
+    List<AppItem> match(List<AppItem> l) {
+        if (query.isEmpty()) return l;
+        List<AppItem> r = new ArrayList<>();
+        for (AppItem a : l) if (a.label.toLowerCase().contains(query) || a.pkg.contains(query)) r.add(a);
+        return r;
+    }
+
+    void addGrid(List<AppItem> l) {
+        LinearLayout row = null;
+        for (int i = 0; i < l.size(); i++) {
+            if (i % 4 == 0) { row = new LinearLayout(this); appsBox.addView(row, U.lp(this, -1, -2, 8, 0, 8, 16)); }
+            row.addView(cell(l.get(i)), new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        if (row != null) for (int k = l.size() % 4; k != 0 && k < 4; k++) row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+    }
+
+    View cell(AppItem a) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        c.setPadding(U.dp(this, 4), 0, U.dp(this, 4), 0);
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(a.icon);
+        c.addView(iv, new LinearLayout.LayoutParams(U.dp(this, 48), U.dp(this, 48)));
+        TextView t = U.tv(this, a.label, 13, Color.WHITE);
+        t.setSingleLine();
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setGravity(Gravity.CENTER);
+        c.addView(t, U.lp(this, -1, -2, 0, 8, 0, 0));
+        if (prefs.in("hidden", a.pkg)) c.setAlpha(0.45f);
+        c.setOnClickListener(v -> showSheet(a));
+        return c;
+    }
+
+    // ---------- locked placeholder / notifications / vault ----------
+    View lockedView(String title, String sub) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER);
+        FrameLayout box = new FrameLayout(this);
+        box.setBackground(U.rr(this, U.CARD, 28));
+        box.addView(U.icon(this, R.drawable.ic_lock, U.ACC, 40), new FrameLayout.LayoutParams(U.dp(this, 40), U.dp(this, 40), Gravity.CENTER));
+        l.addView(box, U.lp(this, U.dp(this, 88), U.dp(this, 88), 0, 0, 0, 20));
+        TextView t = U.tv(this, title, 18, U.TXT);
+        t.setTypeface(null, Typeface.BOLD);
+        l.addView(t);
+        TextView s = U.tv(this, sub, 14, U.SUB);
+        s.setGravity(Gravity.CENTER);
+        l.addView(s, U.lp(this, -2, -2, 32, 6, 32, 20));
+        TextView b = U.tv(this, "Unlock", 15, U.TXT);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(U.rr(this, U.CARD, 20));
+        b.setPadding(U.dp(this, 28), U.dp(this, 10), U.dp(this, 28), U.dp(this, 10));
+        b.setOnClickListener(v -> unlockPrivate(() -> show(tab)));
+        l.addView(b);
+        return l;
+    }
+
+    TextView pillBtn(String s) {
+        TextView b = U.tv(this, s, 14, U.TXT);
+        b.setBackground(U.outline(this, U.SUB, 20));
+        b.setPadding(U.dp(this, 18), U.dp(this, 8), U.dp(this, 18), U.dp(this, 8));
+        return b;
+    }
+
     View buildNotif() {
+        if (!privUnlocked) return lockedView("Notifications Locked", "Unlock the private area to view notifications");
         ScrollView sv = new ScrollView(this);
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
-        int pd = U.dp(this, 16);
-        l.setPadding(pd, 0, pd, pd);
-        l.addView(U.tv(this, "Notifications of hidden apps (and apps switched on below) are removed. Needs Notification access.", 14, U.SUB));
-        TextView b = U.tv(this, "Open Notification access", 15, U.TXT);
-        b.setBackground(U.outline(this, U.SUB, 20));
-        b.setPadding(U.dp(this, 22), U.dp(this, 10), U.dp(this, 22), U.dp(this, 10));
-        b.setOnClickListener(x -> {
-            try { startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")); } catch (Exception e) { }
-        });
-        l.addView(b, U.lp(this, -2, -2, 0, 12, 0, 12));
-        for (AppItem a : shown) {
+        l.setPadding(U.dp(this, 16), 0, U.dp(this, 16), U.dp(this, 16));
+        LinearLayout h = new LinearLayout(this);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.addView(U.tv(this, "Notifications of private apps", 16, U.SUB), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView clr = pillBtn("Clear");
+        clr.setOnClickListener(v -> { prefs.clearLog(); show(1); });
+        h.addView(clr);
+        l.addView(h, U.lp(this, -1, -2, 0, 0, 0, 12));
+        JSONArray arr = prefs.notifLog();
+        if (arr.length() == 0) l.addView(U.tv(this, "Nothing yet. Notifications of hidden apps (and apps with \"Block notifications\" on) appear here. Needs Notification access in Settings.", 14, U.SUB));
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String pk = o.optString("p"), label = pk;
+            for (AppItem a : all) if (a.pkg.equals(pk)) { label = a.label; break; }
             LinearLayout r = new LinearLayout(this);
-            r.setGravity(Gravity.CENTER_VERTICAL);
-            r.setPadding(U.dp(this, 4), U.dp(this, 8), U.dp(this, 4), U.dp(this, 8));
-            ImageView iv = new ImageView(this);
-            iv.setImageDrawable(a.icon);
-            r.addView(iv, new LinearLayout.LayoutParams(U.dp(this, 40), U.dp(this, 40)));
-            TextView t = U.tv(this, a.label, 17, Color.WHITE);
-            t.setSingleLine();
-            t.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1);
-            tp.setMargins(U.dp(this, 14), 0, U.dp(this, 8), 0);
-            r.addView(t, tp);
-            Switch sw = new Switch(this);
-            sw.setChecked(prefs.in("notif", a.pkg));
-            sw.setOnCheckedChangeListener((bv, on) -> prefs.put("notif", a.pkg, on));
-            r.addView(sw);
-            l.addView(r);
+            r.setOrientation(LinearLayout.VERTICAL);
+            r.setBackground(U.rr(this, U.CARD, 20));
+            r.setPadding(U.dp(this, 18), U.dp(this, 14), U.dp(this, 18), U.dp(this, 14));
+            r.addView(U.tv(this, label + "  ·  " + DateUtils.getRelativeTimeSpanString(o.optLong("t")), 12, U.ACC));
+            if (!o.optString("ti").isEmpty()) { TextView t = U.tv(this, o.optString("ti"), 16, Color.WHITE); t.setTypeface(null, Typeface.BOLD); r.addView(t); }
+            if (!o.optString("tx").isEmpty()) r.addView(U.tv(this, o.optString("tx"), 14, U.SUB));
+            l.addView(r, U.lp(this, -1, -2, 0, 0, 0, 8));
         }
         sv.addView(l);
         return sv;
+    }
+
+    static void copy(InputStream in, OutputStream out) throws java.io.IOException {
+        byte[] b = new byte[8192];
+        int n;
+        while ((n = in.read(b)) > 0) out.write(b, 0, n);
+    }
+
+    View buildVault() {
+        if (!privUnlocked) return lockedView("Vault Locked", "Unlock the private area to open the vault");
+        File dir = new File(getFilesDir(), "vault");
+        dir.mkdirs();
+        ScrollView sv = new ScrollView(this);
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(U.dp(this, 16), 0, U.dp(this, 16), U.dp(this, 16));
+        LinearLayout h = new LinearLayout(this);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.addView(U.tv(this, "Vault", 18, U.SUB), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView add = pillBtn("+ Add files");
+        add.setOnClickListener(v -> {
+            keepUnlock = true;
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 1);
+        });
+        h.addView(add);
+        l.addView(h, U.lp(this, -1, -2, 0, 0, 0, 12));
+        File[] fs = dir.listFiles();
+        if (fs == null || fs.length == 0) l.addView(U.tv(this, "The vault is empty. Added files are copied into AppHideR's private storage (the original stays where it is).", 14, U.SUB));
+        else for (File f : fs) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.VERTICAL);
+            r.setBackground(U.rr(this, U.CARD, 20));
+            r.setPadding(U.dp(this, 18), U.dp(this, 14), U.dp(this, 18), U.dp(this, 14));
+            TextView n = U.tv(this, f.getName(), 16, Color.WHITE);
+            n.setSingleLine();
+            n.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            r.addView(n);
+            r.addView(U.tv(this, Formatter.formatShortFileSize(this, f.length()), 13, U.SUB));
+            r.setOnClickListener(v -> new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(f.getName()).setItems(new String[]{"Export to storage", "Delete"}, (d, w) -> {
+                    if (w == 0) {
+                        pendingExport = f;
+                        keepUnlock = true;
+                        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("*/*").putExtra(Intent.EXTRA_TITLE, f.getName()), 2);
+                    } else { f.delete(); show(2); }
+                }).show());
+            l.addView(r, U.lp(this, -1, -2, 0, 0, 0, 8));
+        }
+        sv.addView(l);
+        return sv;
+    }
+
+    @Override protected void onActivityResult(int rc, int res, Intent d) {
+        super.onActivityResult(rc, res, d);
+        keepUnlock = false;
+        if (res != RESULT_OK || d == null) return;
+        if (rc == 1) {
+            List<Uri> us = new ArrayList<>();
+            if (d.getClipData() != null) for (int i = 0; i < d.getClipData().getItemCount(); i++) us.add(d.getClipData().getItemAt(i).getUri());
+            else if (d.getData() != null) us.add(d.getData());
+            new Thread(() -> {
+                File dir = new File(getFilesDir(), "vault");
+                dir.mkdirs();
+                int n = 0;
+                for (Uri u : us) {
+                    String name = "file";
+                    try (Cursor c = getContentResolver().query(u, null, null, null, null)) {
+                        if (c != null && c.moveToFirst()) {
+                            int ix = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                            if (ix >= 0) name = c.getString(ix);
+                        }
+                    } catch (Exception ignored) { }
+                    name = name.replace('/', '_');
+                    File out = new File(dir, name);
+                    if (out.exists()) out = new File(dir, System.currentTimeMillis() + "_" + name);
+                    try (InputStream in = getContentResolver().openInputStream(u); OutputStream os = new FileOutputStream(out)) {
+                        copy(in, os);
+                        n++;
+                    } catch (Exception ignored) { }
+                }
+                final int cnt = n;
+                runOnUiThread(() -> { U.toast(this, cnt + " file(s) added"); show(2); });
+            }).start();
+        } else if (rc == 2 && pendingExport != null && d.getData() != null) {
+            try (InputStream in = new java.io.FileInputStream(pendingExport); OutputStream os = getContentResolver().openOutputStream(d.getData())) {
+                copy(in, os);
+                U.toast(this, "Exported");
+            } catch (Exception e) { U.toast(this, "Export failed"); }
+        }
     }
 
     // ---------- bottom sheet ----------
@@ -322,10 +574,11 @@ public class MainActivity extends Activity {
         LinearLayout lh = new LinearLayout(this);
         lh.setOrientation(LinearLayout.VERTICAL);
         lh.addView(swRow("Lock", R.drawable.ic_lock, prefs.in("locked", a.pkg), (bv, on) -> {
-            if (!on) { prefs.put("locked", a.pkg, false); return; }
+            if (!on) { prefs.put("locked", a.pkg, false); renderApps(); return; }
             Runnable ok = () -> {
                 prefs.put("locked", a.pkg, true);
                 U.toast(this, "Locked");
+                renderApps();
                 if (!AppLockService.enabled(this)) askAccessibility();
             };
             if (prefs.hasSecret()) ok.run();
@@ -333,14 +586,14 @@ public class MainActivity extends Activity {
         }, U.rr(this, U.CARD, 24, 24, 4, 4)), U.lp(this, -1, -2, 0, 0, 0, 2));
         lh.addView(swRow("Hide", R.drawable.ic_eye_off, prefs.in("hidden", a.pkg), (bv, on) -> {
             bv.setEnabled(false);
-            U.toast(this, "Waiting for root (allow it in Magisk)...");
+            if (!Hider.isDO(this)) U.toast(this, "Trying root (if available)...");
             new Thread(() -> {
-                boolean ok = on ? Shell.hide(a.pkg, prefs.in("fstop", a.pkg)) : Shell.unhide(a.pkg);
+                boolean ok = Hider.hide(this, a.pkg, on, prefs.in("fstop", a.pkg));
                 runOnUiThread(() -> {
                     bv.setEnabled(true);
                     if (ok) { prefs.put("hidden", a.pkg, on); U.toast(this, on ? "Hidden" : "Unhidden"); }
-                    else { silent(bv, !on); U.toast(this, "Failed. Root access (Magisk) is required."); }
-                    adapter.notifyDataSetChanged();
+                    else { silent(bv, !on); Guide.show(this); }
+                    renderApps();
                 });
             }).start();
         }, U.rr(this, U.CARD, 4, 4, 24, 24)), U.lp(this, -1, -2, 0, 0, 0, 0));
@@ -359,8 +612,8 @@ public class MainActivity extends Activity {
         fs.setBackground(U.outline(this, U.ACC, 20));
         fs.setPadding(0, U.dp(this, 12), 0, U.dp(this, 12));
         fs.setOnClickListener(v -> new Thread(() -> {
-            boolean ok = Shell.su("am force-stop " + a.pkg);
-            runOnUiThread(() -> U.toast(this, ok ? "Stopped" : "Failed. Root access is required."));
+            boolean ok = Hider.stop(this, a.pkg);
+            runOnUiThread(() -> U.toast(this, ok ? "Force stopped" : "Background processes stopped (full force stop needs root)"));
         }).start());
         sb.addView(fs, U.lp(this, -1, -2, 0, 4, 0, 0));
         r.addView(expand("Sandbox Options", sb), U.lp(this, -1, -2, 0, 0, 0, 12));

@@ -1,6 +1,7 @@
 package com.abangr.apphider;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Color;
@@ -142,10 +143,35 @@ class AuthView extends LinearLayout {
     static void verify(Activity a, Prefs p, Runnable ok, Runnable cancel) {
         AuthView v = new AuthView(a, p.lockType());
         v.setTitle("Enter current " + name(p.lockType()));
-        Dialog d = show(a, v, cancel);
+        final Dialog[] dd = new Dialog[1];
+        if (p.hasQ()) {
+            TextView f = U.tv(a, "Forgot " + name(p.lockType()) + "?", 15, U.ACC);
+            f.setPadding(0, U.dp(a, 16), 0, 0);
+            f.setOnClickListener(x -> forgot(a, p, () -> { dd[0].dismiss(); ok.run(); }));
+            v.addView(f);
+        }
+        dd[0] = show(a, v, cancel);
         v.cb = (s, view) -> {
-            if (p.check(s)) { d.dismiss(); ok.run(); }
+            if (p.check(s)) { dd[0].dismiss(); ok.run(); }
             else { view.setTitle("Wrong. Try again"); view.reset(); }
         };
+    }
+
+    /** Recovery through the security question: removes the lock so a new one can be set. */
+    static void forgot(Activity a, Prefs p, Runnable done) {
+        EditText e = new EditText(a);
+        e.setSingleLine();
+        e.setHint("Answer");
+        e.setTextColor(Color.WHITE);
+        e.setHintTextColor(0xFF8A8F98);
+        new AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(p.question()).setView(e)
+            .setPositiveButton("OK", (d, w) -> {
+                if (p.checkA(e.getText().toString())) {
+                    p.clearSecret();
+                    U.toast(a, "Lock removed. Set a new one in Settings.");
+                    done.run();
+                } else U.toast(a, "Wrong answer");
+            }).setNegativeButton("Cancel", null).show();
     }
 }

@@ -38,10 +38,16 @@ public class LockActivity extends Activity {
         v.setBackgroundColor(0);
         v.setTitle("Enter " + AuthView.name(p.lockType()) + " to unlock");
         v.cb = (s, view) -> {
-            if (p.check(s)) { AppLockService.unlocked = pkg; finish(); }
+            if (p.check(s)) { AppLockService.unlock(pkg); finish(); }
             else { view.setTitle("Wrong, try again"); view.reset(); }
         };
         r.addView(v);
+        if (p.hasQ()) {
+            TextView f = U.tv(this, "Forgot " + AuthView.name(p.lockType()) + "?", 15, U.ACC);
+            f.setPadding(0, U.dp(this, 12), 0, 0);
+            f.setOnClickListener(x -> AuthView.forgot(this, p, () -> finish()));
+            r.addView(f);
+        }
         setContentView(r);
     }
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); recreate(); }
